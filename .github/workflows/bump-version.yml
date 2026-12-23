@@ -29,78 +29,31 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Get app version from app.json
-        id: get-app-version
-        uses: notiz-dev/github-action-json-property@release
-        with:
-          path: 'app.json'
-          prop_path: 'expo.version'
-
-      - name: Get android version code from app.json
-        id: get-android-version-code
-        uses: notiz-dev/github-action-json-property@release
-        with:
-          path: 'app.json'
-          prop_path: 'expo.android.versionCode'
-
-      - name: Get ios build number from app.json
-        id: get-ios-build-number
-        uses: notiz-dev/github-action-json-property@release
-        with:
-          path: 'app.json'
-          prop_path: 'expo.ios.buildNumber'
-
-      - name: Print existing version + build numbers
-        run: |
-          echo "existing app versoin: ${{ steps.get-app-version.outputs.prop }}"
-          echo "existing ios buildNumber: ${{ steps.get-ios-build-number.outputs.prop }}"
-          echo "existing android versionCode: ${{ steps.get-android-version-code.outputs.prop }}"
-
-      - name: Increment build numbers
-        id: increment-build-numbers
+      # Plain jq (bundled with macOS) instead of third-party JSON actions, so no outside
+      # code runs on the self-hosted runner. Values stay strings, as before; app.config parses them.
+      - name: Bump version and build numbers
+        id: bump
         env:
-          versionCode: ${{ steps.get-android-version-code.outputs.prop }}
-          buildNumber: ${{ steps.get-ios-build-number.outputs.prop }}
+          RELEASE_TYPE: ${{ github.event.inputs.releaseType }}
         run: |
-          echo "new_ios_build_number=$(($buildNumber+1))" >> $GITHUB_OUTPUT
-          echo "new_android_version_code=$(($versionCode+1))" >> $GITHUB_OUTPUT
-
-      - name: Bump app version in package.json
-        id: bump-version
-        run: |
-          yarn version --${{ github.event.inputs.releaseType }} --no-git-tag-version
-          echo "version=$(npx -c 'echo "$npm_package_version"')" >> $GITHUB_OUTPUT
-
-      - name: Print new version + build numbers
-        run: |
-          echo "new app version: ${{ steps.bump-version.outputs.version }}"
-          echo "new ios buildNumber: ${{ steps.increment-build-numbers.outputs.new_ios_build_number }}"
-          echo "new android versionCode: ${{ steps.increment-build-numbers.outputs.new_android_version_code }}"
-
-      - name: Update app.json with new version
-        uses: jossef/action-set-json-field@v2.1
-        with:
-          file: app.json
-          field: expo.version
-          value: ${{ steps.bump-version.outputs.version }}
-
-      - name: Update app.json with new android version code
-        uses: jossef/action-set-json-field@v2.1
-        with:
-          file: app.json
-          field: expo.android.versionCode
-          value: ${{ steps.increment-build-numbers.outputs.new_android_version_code }}
-
-      - name: Update app.json with new ios build number
-        uses: jossef/action-set-json-field@v2.1
-        with:
-          file: app.json
-          field: expo.ios.buildNumber
-          value: ${{ steps.increment-build-numbers.outputs.new_ios_build_number }}
+          set -euo pipefail
+          case "$RELEASE_TYPE" in major|minor|patch) ;; *) echo "Invalid release type: $RELEASE_TYPE" >&2; exit 1 ;; esac
+          echo "Existing: $(jq -r '"\(.expo.version) (ios \(.expo.ios.buildNumber), android \(.expo.android.versionCode))"' app.json)"
+          yarn version --"$RELEASE_TYPE" --no-git-tag-version
+          version=$(jq -r '.version' package.json)
+          ios_build=$(( $(jq -r '.expo.ios.buildNumber' app.json) + 1 ))
+          android_code=$(( $(jq -r '.expo.android.versionCode' app.json) + 1 ))
+          tmp=$(mktemp)
+          jq --indent 2 --arg v "$version" --arg ios "$ios_build" --arg android "$android_code" \
+            '.expo.version = $v | .expo.ios.buildNumber = $ios | .expo.android.versionCode = $android' app.json > "$tmp"
+          mv "$tmp" app.json
+          echo "New: $version (ios $ios_build, android $android_code)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "android_version_code=$android_code" >> "$GITHUB_OUTPUT"
 
       - name: Git commit and push
         env:
-          CI_COMMIT_MESSAGE: 'chore: bump version to ${{ steps.bump-version.outputs.version }} (${{ steps.increment-build-numbers.outputs.new_android_version_code }})'
+          CI_COMMIT_MESSAGE: 'chore: bump version to ${{ steps.bump.outputs.version }} (${{ steps.bump.outputs.android_version_code }})'
         run: |
           git config --global user.name "Carol"
           git config --global user.email "kyaroru@outlook.com"
